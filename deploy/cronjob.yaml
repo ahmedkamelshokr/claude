@@ -1,0 +1,67 @@
+# AKS CronJob that runs the dispatcher on a schedule. Scheduling lives here, not in the app:
+# the container scans once, sends, and exits. Replace <ACR>, image tag, and the schedule.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: myo-order-dispatcher
+  labels:
+    app: myo-order-dispatcher
+spec:
+  schedule: "*/15 * * * *"        # every 15 minutes — adjust to taste
+  timeZone: "Etc/UTC"
+  concurrencyPolicy: Forbid       # never overlap runs
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 5
+  startingDeadlineSeconds: 120
+  jobTemplate:
+    spec:
+      backoffLimit: 2             # retry a failed run up to 2 times
+      activeDeadlineSeconds: 600  # hard cap on a single run
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: dispatcher
+              image: <ACR>.azurecr.io/myo-order-dispatcher:latest
+              imagePullPolicy: IfNotPresent
+              env:
+                # Non-secret config (from ConfigMap)
+                - name: MyO__BaseUrl
+                  valueFrom: { configMapKeyRef: { name: myo-dispatcher-config, key: MyO__BaseUrl } }
+                - name: MyO__Mode
+                  valueFrom: { configMapKeyRef: { name: myo-dispatcher-config, key: MyO__Mode } }
+                - name: Auth__TokenEndpoint
+                  valueFrom: { configMapKeyRef: { name: myo-dispatcher-config, key: Auth__TokenEndpoint } }
+                - name: Auth__Scope
+                  valueFrom: { configMapKeyRef: { name: myo-dispatcher-config, key: Auth__Scope } }
+                # Secrets (from Secret)
+                - name: ConnectionStrings__OrdersDb
+                  valueFrom: { secretKeyRef: { name: myo-dispatcher-secrets, key: ConnectionStrings__OrdersDb } }
+                - name: Auth__ClientId
+                  valueFrom: { secretKeyRef: { name: myo-dispatcher-secrets, key: Auth__ClientId } }
+                - name: Auth__ClientSecret
+                  valueFrom: { secretKeyRef: { name: myo-dispatcher-secrets, key: Auth__ClientSecret } }
+              resources:
+                requests: { cpu: "50m", memory: "128Mi" }
+                limits:   { cpu: "500m", memory: "256Mi" }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: myo-dispatcher-config
+data:
+  MyO__BaseUrl: "https://api.example.com"
+  MyO__Mode: "test"               # switch to "live" when ready
+  Auth__TokenEndpoint: "https://login.example.com/oauth2/token"
+  Auth__Scope: "myo.orders"
+---
+# Demo only — in production source these from Azure Key Vault (CSI driver) rather than a literal Secret.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: myo-dispatcher-secrets
+type: Opaque
+stringData:
+  ConnectionStrings__OrdersDb: "Server=tcp:...;Database=...;Authentication=Active Directory Managed Identity;"
+  Auth__ClientId: "replace-me"
+  Auth__ClientSecret: "replace-me"
